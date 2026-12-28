@@ -7,7 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const appVersion = '1.3.0';
+const appVersion = '1.3.1';
 const buildNumber = String.fromEnvironment('BUILD', defaultValue: 'dev');
 
 enum AppThemeKind { light, dark, ocean, forest, glass }
@@ -219,8 +219,19 @@ class GlassBox extends StatelessWidget {
 class Note {
   String id, title, text, date;
   List<String> images;
-  Note(this.id, this.title, this.text, this.date, [List<String>? images])
-      : images = images ?? <String>[];
+  List<Map<String, String>> blocks;
+
+  Note(this.id, this.title, this.text, this.date,
+      [List<String>? images, List<Map<String, String>>? blocks])
+      : images = images ?? <String>[],
+        blocks = blocks ?? _legacyBlocks(text, images ?? const <String>[]);
+
+  static List<Map<String, String>> _legacyBlocks(
+          String text, List<String> imgs) =>
+      <Map<String, String>>[
+        if (text.isNotEmpty) {'t': text},
+        for (final n in imgs) {'i': n},
+      ];
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -228,6 +239,7 @@ class Note {
         'text': text,
         'date': date,
         'images': images,
+        'blocks': blocks,
       };
 
   factory Note.fromJson(Map<String, dynamic> j) => Note(
@@ -236,6 +248,9 @@ class Note {
         j['text'],
         j['date'],
         (j['images'] as List?)?.map((e) => e.toString()).toList(),
+        (j['blocks'] as List?)
+            ?.map((e) => Map<String, String>.from(e as Map))
+            .toList(),
       );
 }
 
@@ -340,9 +355,17 @@ class _NotesPageState extends State<NotesPage> {
     );
     if (res == null) return;
     final title = ((res['title'] as String?) ?? '').trim();
-    final text = ((res['text'] as String?) ?? '').trim();
-    final images = List<String>.from((res['images'] as List?) ?? const []);
     if (title.isEmpty) return;
+    final blocks = ((res['blocks'] as List?) ?? const [])
+        .map((e) => Map<String, String>.from(e as Map))
+        .toList();
+    final text = blocks
+        .where((b) => b['t'] != null)
+        .map((b) => b['t']!)
+        .join('\n')
+        .trim();
+    final images =
+        blocks.where((b) => b['i'] != null).map((b) => b['i']!).toList();
     setState(() {
       if (note == null) {
         final now = DateTime.now();
@@ -353,11 +376,13 @@ class _NotesPageState extends State<NotesPage> {
                 title,
                 text,
                 '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}',
-                images));
+                images,
+                blocks));
       } else {
         note.title = title;
         note.text = text;
         note.images = images;
+        note.blocks = blocks;
       }
     });
     await _save();
@@ -496,6 +521,28 @@ class _NotesPageState extends State<NotesPage> {
   }
 }
 
+class _EditorBlock {
+  final String? image;
+  final TextEditingController? ctrl;
+  final FocusNode? focus;
+
+  _EditorBlock.text(String text)
+      : image = null,
+        ctrl = TextEditingController(text: text),
+        focus = FocusNode();
+
+  _EditorBlock.image(this.image)
+      : ctrl = null,
+        focus = null;
+
+  bool get isImage => image != null;
+
+  void dispose() {
+    ctrl?.dispose();
+    focus?.dispose();
+  }
+}
+
 class NoteEditorPage extends StatefulWidget {
   final Note? note;
   const NoteEditorPage({super.key, this.note});
@@ -505,47 +552,109 @@ class NoteEditorPage extends StatefulWidget {
 
 class _NoteEditorPageState extends State<NoteEditorPage> {
   late final TextEditingController _title;
-  late final TextEditingController _text;
-  late final List<String> _images;
+  late final List<_EditorBlock> _blocks;
+  late final String _initialSig;
+  _EditorBlock? _lastText;
   final List<String> _added = [];
   final ImagePicker _picker = ImagePicker();
+
+  _EditorBlock _newText(String t) {
+    final b = _EditorBlock.text(t);
+    b.focus!.addListener(() {
+      if (b.focus!.hasFocus) _lastText = b;
+    });
+    return b;
+  }
+
+  List<_EditorBlock> _initialBlocks() {
+    final src = widget.note?.blocks ?? const <Map<String, String>>[];
+    final out = <_EditorBlock>[];
+    for (final m in src) {
+      final img = m['i'];
+      if (img != null) {
+        if (out.isEmpty || out.last.isImage) out.add(_newText(''));
+        out.add(_EditorBlock.image(img));
+      } else {
+        final t = m['t'] ?? '';
+        if (out.isNotEmpty && !out.last.isImage) {
+          final prev = out.last.ctrl!;
+          prev.text = prev.text.isEmpty ? t : '${prev.text}\n$t';
+        } else {
+          out.add(_newText(t));
+        }
+      }
+    }
+    if (out.isEmpty || out.last.isImage) out.add(_newText(''));
+    return out;
+  }
+
+  String _sig() =>
+      '${_title.text}\u0001${_blocks.map((b) => b.isImage ? 'I:${b.image}' : 'T:${b.ctrl!.text}').join('\u0002')}';
 
   @override
   void initState() {
     super.initState();
     _title = TextEditingController(text: widget.note?.title ?? '');
-    _text = TextEditingController(text: widget.note?.text ?? '');
-    _images = List<String>.from(widget.note?.images ?? const <String>[]);
+    _blocks = _initialBlocks();
+    _lastText = _blocks.last;
+    _initialSig = _sig();
   }
 
   @override
   void dispose() {
     _title.dispose();
-    _text.dispose();
+    for (final b in _blocks) {
+      b.dispose();
+    }
     super.dispose();
   }
 
-  bool get _dirty =>
-      _title.text != (widget.note?.title ?? '') ||
-      _text.text != (widget.note?.text ?? '') ||
-      _images.join('|') != (widget.note?.images ?? const <String>[]).join('|');
+  bool get _dirty => _sig() != _initialSig;
 
-  Future<void> _saveFiles(List<XFile> files) async {
+  void _disposeLater(_EditorBlock b) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => b.dispose());
+  }
+
+  Future<List<String>> _copyFiles(List<XFile> files) async {
+    final names = <String>[];
     for (final x in files) {
       final name =
-          '${DateTime.now().microsecondsSinceEpoch}_${_images.length}.jpg';
+          '${DateTime.now().microsecondsSinceEpoch}_${names.length}.jpg';
       await File(x.path).copy('$imagesDir/$name');
-      _images.add(name);
+      names.add(name);
       _added.add(name);
     }
-    if (mounted) setState(() {});
+    return names;
+  }
+
+  void _insertImages(List<String> names) {
+    if (names.isEmpty || !mounted) return;
+    _EditorBlock target = (_lastText != null && _blocks.contains(_lastText))
+        ? _lastText!
+        : _blocks.lastWhere((b) => !b.isImage);
+    final i = _blocks.indexOf(target);
+    final text = target.ctrl!.text;
+    var sel = target.ctrl!.selection.baseOffset;
+    if (sel < 0 || sel > text.length) sel = text.length;
+    final before = text.substring(0, sel);
+    final after = text.substring(sel);
+    final fresh = <_EditorBlock>[_newText(before)];
+    for (var k = 0; k < names.length; k++) {
+      fresh.add(_EditorBlock.image(names[k]));
+      fresh.add(_newText(k == names.length - 1 ? after : ''));
+    }
+    _blocks.removeAt(i);
+    _blocks.insertAll(i, fresh);
+    _disposeLater(target);
+    _lastText = fresh.last;
+    setState(() {});
   }
 
   Future<void> _addFromGallery() async {
     try {
       final files = await _picker.pickMultiImage(
           imageQuality: 85, maxWidth: 2048, maxHeight: 2048);
-      if (files.isNotEmpty) await _saveFiles(files);
+      if (files.isNotEmpty) _insertImages(await _copyFiles(files));
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -561,7 +670,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
           imageQuality: 85,
           maxWidth: 2048,
           maxHeight: 2048);
-      if (f != null) await _saveFiles([f]);
+      if (f != null) _insertImages(await _copyFiles([f]));
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -570,18 +679,54 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     }
   }
 
-  void _removeImage(int i) {
-    final name = _images.removeAt(i);
-    if (_added.contains(name)) {
-      _added.remove(name);
-      deleteImage(name);
+  Future<void> _confirmDelete(_EditorBlock b) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Удалить картинку?', style: TextStyle(fontSize: 18)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Отмена')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Удалить')),
+        ],
+      ),
+    );
+    if (ok == true && mounted) _removeImageBlock(b);
+  }
+
+  void _removeImageBlock(_EditorBlock b) {
+    final i = _blocks.indexOf(b);
+    if (i < 0) return;
+    _blocks.removeAt(i);
+    if (_added.contains(b.image)) {
+      _added.remove(b.image);
+      deleteImage(b.image!);
+    }
+    if (i > 0 &&
+        i < _blocks.length &&
+        !_blocks[i - 1].isImage &&
+        !_blocks[i].isImage) {
+      final prev = _blocks[i - 1];
+      final next = _blocks[i];
+      final a = prev.ctrl!.text;
+      final c = next.ctrl!.text;
+      prev.ctrl!.text = a.isEmpty ? c : (c.isEmpty ? a : '$a\n$c');
+      _blocks.removeAt(i);
+      _disposeLater(next);
+      if (_lastText == next) _lastText = prev;
     }
     setState(() {});
   }
 
-  void _view(int i) {
+  void _view(String name) {
+    final all = _blocks.where((b) => b.isImage).map((b) => b.image!).toList();
+    final idx = all.indexOf(name);
     Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => ImageViewerPage(images: List.of(_images), initial: i)));
+        builder: (_) =>
+            ImageViewerPage(images: all, initial: idx < 0 ? 0 : idx)));
   }
 
   void _saveAndClose() {
@@ -590,14 +735,20 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
           .showSnackBar(const SnackBar(content: Text('Введите заголовок')));
       return;
     }
-    for (final name in widget.note?.images ?? const <String>[]) {
-      if (!_images.contains(name)) deleteImage(name);
+    final blocks = <Map<String, String>>[];
+    for (final b in _blocks) {
+      if (b.isImage) {
+        blocks.add({'i': b.image!});
+      } else if (b.ctrl!.text.trim().isNotEmpty) {
+        blocks.add({'t': b.ctrl!.text});
+      }
     }
-    Navigator.pop(context, {
-      'title': _title.text,
-      'text': _text.text,
-      'images': List<String>.from(_images),
-    });
+    final kept =
+        blocks.where((m) => m['i'] != null).map((m) => m['i']!).toSet();
+    for (final name in widget.note?.images ?? const <String>[]) {
+      if (!kept.contains(name)) deleteImage(name);
+    }
+    Navigator.pop(context, {'title': _title.text, 'blocks': blocks});
   }
 
   Future<void> _onBack() async {
@@ -627,6 +778,50 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       }
       Navigator.pop(context);
     }
+  }
+
+  Widget _blockWidget(_EditorBlock b) {
+    if (b.isImage) {
+      return GestureDetector(
+        key: ObjectKey(b),
+        onTap: () => _view(b.image!),
+        onLongPress: () {
+          HapticFeedback.mediumImpact();
+          _confirmDelete(b);
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: Image.file(
+              imageFile(b.image!),
+              width: double.infinity,
+              fit: BoxFit.fitWidth,
+              cacheWidth: 1080,
+              errorBuilder: (_, __, ___) => brokenThumb(120),
+            ),
+          ),
+        ),
+      );
+    }
+    return TextField(
+      key: ObjectKey(b),
+      controller: b.ctrl,
+      focusNode: b.focus,
+      maxLines: null,
+      keyboardType: TextInputType.multiline,
+      textCapitalization: TextCapitalization.sentences,
+      style: const TextStyle(fontSize: 15, height: 1.35, fontWeight: FontWeight.w500),
+      decoration: InputDecoration(
+        isDense: true,
+        filled: false,
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        contentPadding: const EdgeInsets.symmetric(vertical: 4),
+        hintText: _blocks.length == 1 ? 'Текст' : null,
+      ),
+    );
   }
 
   @override
@@ -669,9 +864,10 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                   onPressed: _saveAndClose),
             ],
           ),
-          body: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-            child: Column(children: [
+          body: ListView(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            children: [
               TextField(
                 controller: _title,
                 textCapitalization: TextCapitalization.sentences,
@@ -679,66 +875,26 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                     const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 decoration: compactDec(context, 'Заголовок'),
               ),
-              if (_images.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                SizedBox(
-                  height: 84,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: _images.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
-                    itemBuilder: (ctx, i) => Stack(children: [
-                      GestureDetector(
-                        onTap: () => _view(i),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: Image.file(
-                            imageFile(_images[i]),
-                            width: 84,
-                            height: 84,
-                            fit: BoxFit.cover,
-                            cacheWidth: 252,
-                            errorBuilder: (_, __, ___) => brokenThumb(84),
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        top: 3,
-                        right: 3,
-                        child: GestureDetector(
-                          onTap: () => _removeImage(i),
-                          child: Container(
-                            padding: const EdgeInsets.all(3),
-                            decoration: const BoxDecoration(
-                                color: Colors.black54, shape: BoxShape.circle),
-                            child: const Icon(Icons.close,
-                                size: 14, color: Colors.white),
-                          ),
-                        ),
-                      ),
-                    ]),
-                  ),
-                ),
-              ],
               const SizedBox(height: 10),
-              Expanded(
-                child: TextField(
-                  controller: _text,
-                  expands: true,
-                  maxLines: null,
-                  minLines: null,
-                  textAlignVertical: TextAlignVertical.top,
-                  keyboardType: TextInputType.multiline,
-                  textCapitalization: TextCapitalization.sentences,
-                  style: const TextStyle(
-                      fontSize: 15, height: 1.35, fontWeight: FontWeight.w500),
-                  decoration: compactDec(context, 'Текст').copyWith(
-                    alignLabelWithHint: true,
-                    contentPadding: const EdgeInsets.all(12),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _blocks.last.focus?.requestFocus(),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 320),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: cs.onSurface.withValues(alpha: 0.06),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                        color: cs.outline.withValues(alpha: 0.5)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [for (final b in _blocks) _blockWidget(b)],
                   ),
                 ),
               ),
-            ]),
+            ],
           ),
         ),
       ),
