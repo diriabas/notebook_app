@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const appVersion = '1.2.2';
+const appVersion = '1.2.3';
 const buildNumber = String.fromEnvironment('BUILD', defaultValue: 'dev');
 
 enum AppThemeKind { light, dark, ocean, forest, glass }
@@ -17,7 +17,33 @@ const themeNames = <AppThemeKind, String>{
   AppThemeKind.glass: 'Стеклянная',
 };
 
+const glassGradient = LinearGradient(
+  begin: Alignment.topLeft,
+  end: Alignment.bottomRight,
+  colors: [Color(0xFF2B1055), Color(0xFF7597DE), Color(0xFF1B6CA8)],
+);
+
 String two(int v) => v.toString().padLeft(2, '0');
+
+class SlideTransitionsBuilder extends PageTransitionsBuilder {
+  const SlideTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    return SlideTransition(
+      position: Tween<Offset>(begin: const Offset(1, 0), end: Offset.zero)
+          .animate(CurvedAnimation(
+              parent: animation, curve: Curves.easeOutCubic)),
+      child: child,
+    );
+  }
+}
 
 class AppSettings extends ChangeNotifier {
   AppThemeKind theme = AppThemeKind.light;
@@ -76,6 +102,14 @@ ThemeData buildTheme(AppThemeKind k) {
     useMaterial3: true,
     colorScheme: ColorScheme.fromSeed(seedColor: seed, brightness: b),
     scaffoldBackgroundColor: glass ? Colors.transparent : null,
+    pageTransitionsTheme: const PageTransitionsTheme(builders: {
+      TargetPlatform.android: SlideTransitionsBuilder(),
+      TargetPlatform.iOS: SlideTransitionsBuilder(),
+      TargetPlatform.macOS: SlideTransitionsBuilder(),
+      TargetPlatform.windows: SlideTransitionsBuilder(),
+      TargetPlatform.linux: SlideTransitionsBuilder(),
+      TargetPlatform.fuchsia: SlideTransitionsBuilder(),
+    }),
     appBarTheme: AppBarTheme(
       backgroundColor: glass ? Colors.transparent : null,
       elevation: 0,
@@ -103,6 +137,21 @@ InputDecoration compactDec(BuildContext c, String label, {IconData? icon}) {
     enabledBorder: border(cs.outline.withValues(alpha: 0.5), 1),
     focusedBorder: border(cs.primary, 1.5),
   );
+}
+
+class PageBg extends StatelessWidget {
+  final Widget child;
+  const PageBg({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = Theme.of(context).scaffoldBackgroundColor == Colors.transparent;
+    if (!glass) return child;
+    return DecoratedBox(
+      decoration: const BoxDecoration(gradient: glassGradient),
+      child: child,
+    );
+  }
 }
 
 class GlassBox extends StatelessWidget {
@@ -191,19 +240,8 @@ class NotebookApp extends StatelessWidget {
                     textScaler: TextScaler.linear(settings.textScale)),
                 child: Container(
                   color: glass ? null : theme.colorScheme.surface,
-                  decoration: glass
-                      ? const BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [
-                              Color(0xFF2B1055),
-                              Color(0xFF7597DE),
-                              Color(0xFF1B6CA8),
-                            ],
-                          ),
-                        )
-                      : null,
+                  decoration:
+                      glass ? const BoxDecoration(gradient: glassGradient) : null,
                   child: child,
                 ),
               ),
@@ -296,85 +334,87 @@ class _NotesPageState extends State<NotesPage> {
             n.title.toLowerCase().contains(q) ||
             n.text.toLowerCase().contains(q))
         .toList();
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Записная книжка', style: TextStyle(fontSize: 18)),
-        actions: [
-          IconButton(
-              icon: const Icon(Icons.settings_outlined),
-              tooltip: 'Настройки',
-              onPressed: _openSettings),
-        ],
-      ),
-      body: Column(children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-          child: TextField(
-            style: const TextStyle(fontSize: 14),
-            decoration: compactDec(context, 'Поиск', icon: Icons.search),
-            onChanged: (v) => setState(() => _query = v),
+    return PageBg(
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Записная книжка', style: TextStyle(fontSize: 18)),
+          actions: [
+            IconButton(
+                icon: const Icon(Icons.settings_outlined),
+                tooltip: 'Настройки',
+                onPressed: _openSettings),
+          ],
+        ),
+        body: Column(children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+            child: TextField(
+              style: const TextStyle(fontSize: 14),
+              decoration: compactDec(context, 'Поиск', icon: Icons.search),
+              onChanged: (v) => setState(() => _query = v),
+            ),
           ),
-        ),
-        Expanded(
-          child: shown.isEmpty
-              ? const Center(child: Text('Заметок нет'))
-              : ListView.builder(
-                  itemCount: shown.length,
-                  itemBuilder: (_, i) {
-                    final n = shown[i];
-                    return Dismissible(
-                      key: ValueKey(n.id),
-                      background: Container(
-                        color: Colors.red.shade400,
-                        alignment: Alignment.centerRight,
-                        padding: const EdgeInsets.only(right: 20),
-                        child: const Icon(Icons.delete, color: Colors.white),
-                      ),
-                      direction: DismissDirection.endToStart,
-                      onDismissed: (_) => _delete(n),
-                      child: GlassBox(
-                        glass: glass,
-                        child: ListTile(
-                          title: Text(n.title,
-                              style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
-                                  color: cs.onSurface)),
-                          subtitle: Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(n.date,
-                                    style: TextStyle(
-                                        fontSize: 11.5,
-                                        color: cs.onSurface
-                                            .withValues(alpha: 0.7))),
-                                if (n.text.isNotEmpty)
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 4),
-                                    child: Text(n.text,
-                                        maxLines: 3,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                            fontSize: 14,
-                                            height: 1.3,
-                                            fontWeight: FontWeight.w500,
-                                            color: cs.onSurface)),
-                                  ),
-                              ],
-                            ),
-                          ),
-                          onTap: () => _edit(n),
+          Expanded(
+            child: shown.isEmpty
+                ? const Center(child: Text('Заметок нет'))
+                : ListView.builder(
+                    itemCount: shown.length,
+                    itemBuilder: (_, i) {
+                      final n = shown[i];
+                      return Dismissible(
+                        key: ValueKey(n.id),
+                        background: Container(
+                          color: Colors.red.shade400,
+                          alignment: Alignment.centerRight,
+                          padding: const EdgeInsets.only(right: 20),
+                          child: const Icon(Icons.delete, color: Colors.white),
                         ),
-                      ),
-                    );
-                  },
-                ),
-        ),
-      ]),
-      floatingActionButton: FloatingActionButton(
-          onPressed: () => _edit(), child: const Icon(Icons.add)),
+                        direction: DismissDirection.endToStart,
+                        onDismissed: (_) => _delete(n),
+                        child: GlassBox(
+                          glass: glass,
+                          child: ListTile(
+                            title: Text(n.title,
+                                style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                    color: cs.onSurface)),
+                            subtitle: Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(n.date,
+                                      style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: cs.onSurface
+                                              .withValues(alpha: 0.7))),
+                                  if (n.text.isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Text(n.text,
+                                          maxLines: 3,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                              fontSize: 14,
+                                              height: 1.3,
+                                              fontWeight: FontWeight.w500,
+                                              color: cs.onSurface)),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            onTap: () => _edit(n),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ]),
+        floatingActionButton: FloatingActionButton(
+            onPressed: () => _edit(), child: const Icon(Icons.add)),
+      ),
     );
   }
 }
@@ -449,57 +489,60 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) _onBack();
       },
-      child: Scaffold(
-        appBar: AppBar(
-          leading: IconButton(
-              icon: const Icon(Icons.arrow_back), onPressed: _onBack),
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(widget.note == null ? 'Новая заметка' : 'Заметка',
-                  style: const TextStyle(fontSize: 18)),
-              if (widget.note != null)
-                Text(widget.note!.date,
-                    style: TextStyle(
-                        fontSize: 11,
-                        color: cs.onSurface.withValues(alpha: 0.7))),
+      child: PageBg(
+        child: Scaffold(
+          appBar: AppBar(
+            leading: IconButton(
+                icon: const Icon(Icons.arrow_back), onPressed: _onBack),
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(widget.note == null ? 'Новая заметка' : 'Заметка',
+                    style: const TextStyle(fontSize: 18)),
+                if (widget.note != null)
+                  Text(widget.note!.date,
+                      style: TextStyle(
+                          fontSize: 11,
+                          color: cs.onSurface.withValues(alpha: 0.7))),
+              ],
+            ),
+            actions: [
+              IconButton(
+                  icon: const Icon(Icons.check),
+                  tooltip: 'Сохранить',
+                  onPressed: _saveAndClose),
             ],
           ),
-          actions: [
-            IconButton(
-                icon: const Icon(Icons.check),
-                tooltip: 'Сохранить',
-                onPressed: _saveAndClose),
-          ],
-        ),
-        body: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-          child: Column(children: [
-            TextField(
-              controller: _title,
-              textCapitalization: TextCapitalization.sentences,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              decoration: compactDec(context, 'Заголовок'),
-            ),
-            const SizedBox(height: 10),
-            Expanded(
-              child: TextField(
-                controller: _text,
-                expands: true,
-                maxLines: null,
-                minLines: null,
-                textAlignVertical: TextAlignVertical.top,
-                keyboardType: TextInputType.multiline,
+          body: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+            child: Column(children: [
+              TextField(
+                controller: _title,
                 textCapitalization: TextCapitalization.sentences,
-                style: const TextStyle(
-                    fontSize: 15, height: 1.35, fontWeight: FontWeight.w500),
-                decoration: compactDec(context, 'Текст').copyWith(
-                  alignLabelWithHint: true,
-                  contentPadding: const EdgeInsets.all(12),
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                decoration: compactDec(context, 'Заголовок'),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: TextField(
+                  controller: _text,
+                  expands: true,
+                  maxLines: null,
+                  minLines: null,
+                  textAlignVertical: TextAlignVertical.top,
+                  keyboardType: TextInputType.multiline,
+                  textCapitalization: TextCapitalization.sentences,
+                  style: const TextStyle(
+                      fontSize: 15, height: 1.35, fontWeight: FontWeight.w500),
+                  decoration: compactDec(context, 'Текст').copyWith(
+                    alignLabelWithHint: true,
+                    contentPadding: const EdgeInsets.all(12),
+                  ),
                 ),
               ),
-            ),
-          ]),
+            ]),
+          ),
         ),
       ),
     );
@@ -542,77 +585,79 @@ class SettingsPage extends StatelessWidget {
       listenable: settings,
       builder: (context, _) {
         final glass = settings.theme == AppThemeKind.glass;
-        return Scaffold(
-          appBar: AppBar(
-              title: const Text('Настройки', style: TextStyle(fontSize: 18))),
-          body: ListView(children: [
-            GlassBox(
-              glass: glass,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Тема оформления',
-                        style: TextStyle(fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        for (final k in AppThemeKind.values)
-                          ChoiceChip(
-                            label: Text(themeNames[k]!,
-                                style: const TextStyle(fontSize: 13)),
-                            selected: settings.theme == k,
-                            onSelected: (_) => settings.setTheme(k),
-                          ),
-                      ],
-                    ),
-                  ],
+        return PageBg(
+          child: Scaffold(
+            appBar: AppBar(
+                title: const Text('Настройки', style: TextStyle(fontSize: 18))),
+            body: ListView(children: [
+              GlassBox(
+                glass: glass,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Тема оформления',
+                          style: TextStyle(fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          for (final k in AppThemeKind.values)
+                            ChoiceChip(
+                              label: Text(themeNames[k]!,
+                                  style: const TextStyle(fontSize: 13)),
+                              selected: settings.theme == k,
+                              onSelected: (_) => settings.setTheme(k),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            GlassBox(
-              glass: glass,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                        'Размер текста: ${(settings.textScale * 100).round()}%',
-                        style: const TextStyle(fontWeight: FontWeight.w600)),
-                    Slider(
-                      value: settings.textScale,
-                      min: 0.8,
-                      max: 1.4,
-                      divisions: 6,
-                      onChanged: (v) => settings.setScale(v),
-                    ),
-                  ],
+              GlassBox(
+                glass: glass,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                          'Размер текста: ${(settings.textScale * 100).round()}%',
+                          style: const TextStyle(fontWeight: FontWeight.w600)),
+                      Slider(
+                        value: settings.textScale,
+                        min: 0.8,
+                        max: 1.4,
+                        divisions: 6,
+                        onChanged: (v) => settings.setScale(v),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            GlassBox(
-              glass: glass,
-              child: ListTile(
-                dense: true,
-                leading: const Icon(Icons.delete_outline),
-                title: const Text('Удалить все заметки'),
-                onTap: () => _clearAll(context),
+              GlassBox(
+                glass: glass,
+                child: ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.delete_outline),
+                  title: const Text('Удалить все заметки'),
+                  onTap: () => _clearAll(context),
+                ),
               ),
-            ),
-            GlassBox(
-              glass: glass,
-              child: const ListTile(
-                dense: true,
-                leading: Icon(Icons.info_outline),
-                title: Text('Версия'),
-                subtitle: Text('$appVersion (сборка $buildNumber)'),
+              GlassBox(
+                glass: glass,
+                child: const ListTile(
+                  dense: true,
+                  leading: Icon(Icons.info_outline),
+                  title: Text('Версия'),
+                  subtitle: Text('$appVersion (сборка $buildNumber)'),
+                ),
               ),
-            ),
-          ]),
+            ]),
+          ),
         );
       },
     );
