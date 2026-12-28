@@ -3,7 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const appVersion = '1.1.0';
+const appVersion = '1.2.0';
 const buildNumber = String.fromEnvironment('BUILD', defaultValue: 'dev');
 
 enum AppThemeKind { light, dark, ocean, forest, glass }
@@ -240,39 +240,13 @@ class _NotesPageState extends State<NotesPage> {
   }
 
   Future<void> _edit([Note? note]) async {
-    final title = TextEditingController(text: note?.title ?? '');
-    final text = TextEditingController(text: note?.text ?? '');
-    final glass = widget.settings.theme == AppThemeKind.glass;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: glass ? const Color(0xE61E1B3A) : null,
-        title: Text(note == null ? 'Новая заметка' : 'Изменить',
-            style: const TextStyle(fontSize: 18)),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(
-              controller: title,
-              style: const TextStyle(fontSize: 14),
-              decoration: compactDec(ctx, 'Заголовок')),
-          const SizedBox(height: 10),
-          TextField(
-              controller: text,
-              minLines: 3,
-              maxLines: 6,
-              style: const TextStyle(fontSize: 14),
-              decoration: compactDec(ctx, 'Текст')),
-        ]),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Отмена')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Сохранить')),
-        ],
-      ),
+    final res = await Navigator.of(context).push<Map<String, String>>(
+      MaterialPageRoute(builder: (_) => NoteEditorPage(note: note)),
     );
-    if (ok != true || title.text.trim().isEmpty) return;
+    if (res == null) return;
+    final title = (res['title'] ?? '').trim();
+    final text = (res['text'] ?? '').trim();
+    if (title.isEmpty) return;
     setState(() {
       if (note == null) {
         final now = DateTime.now();
@@ -280,12 +254,12 @@ class _NotesPageState extends State<NotesPage> {
             0,
             Note(
                 now.microsecondsSinceEpoch.toString(),
-                title.text.trim(),
-                text.text.trim(),
+                title,
+                text,
                 '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}'));
       } else {
-        note.title = title.text.trim();
-        note.text = text.text.trim();
+        note.title = title;
+        note.text = text;
       }
     });
     await _save();
@@ -370,6 +344,132 @@ class _NotesPageState extends State<NotesPage> {
       ]),
       floatingActionButton: FloatingActionButton(
           onPressed: () => _edit(), child: const Icon(Icons.add)),
+    );
+  }
+}
+
+class NoteEditorPage extends StatefulWidget {
+  final Note? note;
+  const NoteEditorPage({super.key, this.note});
+  @override
+  State<NoteEditorPage> createState() => _NoteEditorPageState();
+}
+
+class _NoteEditorPageState extends State<NoteEditorPage> {
+  late final TextEditingController _title;
+  late final TextEditingController _text;
+
+  @override
+  void initState() {
+    super.initState();
+    _title = TextEditingController(text: widget.note?.title ?? '');
+    _text = TextEditingController(text: widget.note?.text ?? '');
+  }
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _text.dispose();
+    super.dispose();
+  }
+
+  bool get _dirty =>
+      _title.text != (widget.note?.title ?? '') ||
+      _text.text != (widget.note?.text ?? '');
+
+  void _saveAndClose() {
+    if (_title.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Введите заголовок')));
+      return;
+    }
+    Navigator.pop(context, {'title': _title.text, 'text': _text.text});
+  }
+
+  Future<void> _onBack() async {
+    if (!_dirty) {
+      Navigator.pop(context);
+      return;
+    }
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Выйти без сохранения?',
+            style: TextStyle(fontSize: 18)),
+        content: const Text('Изменения будут потеряны.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Остаться')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Выйти')),
+        ],
+      ),
+    );
+    if (discard == true && mounted) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _onBack();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+              icon: const Icon(Icons.arrow_back), onPressed: _onBack),
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(widget.note == null ? 'Новая заметка' : 'Заметка',
+                  style: const TextStyle(fontSize: 18)),
+              if (widget.note != null)
+                Text(widget.note!.date,
+                    style: TextStyle(
+                        fontSize: 11,
+                        color: cs.onSurface.withValues(alpha: 0.6))),
+            ],
+          ),
+          actions: [
+            IconButton(
+                icon: const Icon(Icons.check),
+                tooltip: 'Сохранить',
+                onPressed: _saveAndClose),
+          ],
+        ),
+        body: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+          child: Column(children: [
+            TextField(
+              controller: _title,
+              textCapitalization: TextCapitalization.sentences,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              decoration: compactDec(context, 'Заголовок'),
+            ),
+            const SizedBox(height: 10),
+            Expanded(
+              child: TextField(
+                controller: _text,
+                expands: true,
+                maxLines: null,
+                minLines: null,
+                textAlignVertical: TextAlignVertical.top,
+                keyboardType: TextInputType.multiline,
+                textCapitalization: TextCapitalization.sentences,
+                style: const TextStyle(fontSize: 15),
+                decoration: compactDec(context, 'Текст').copyWith(
+                  alignLabelWithHint: true,
+                  contentPadding: const EdgeInsets.all(12),
+                ),
+              ),
+            ),
+          ]),
+        ),
+      ),
     );
   }
 }
