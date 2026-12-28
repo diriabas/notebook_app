@@ -23,7 +23,7 @@ jobs:
           channel: stable
       - name: Generate Android project
         run: flutter create --platforms=android --project-name notebook_app .
-      - run: flutter pub add shared_preferences
+      - run: flutter pub add shared_preferences image_picker path_provider
       - run: flutter pub get
       - run: flutter build apk --release --dart-define=BUILD=${{ github.run_number }}
       - name: Sign APK

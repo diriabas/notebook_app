@@ -1,10 +1,13 @@
 import 'dart:convert';
-import 'dart:ui';
+import 'dart:io';
+import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const appVersion = '1.2.3';
+const appVersion = '1.3.0';
 const buildNumber = String.fromEnvironment('BUILD', defaultValue: 'dev');
 
 enum AppThemeKind { light, dark, ocean, forest, glass }
@@ -24,6 +27,31 @@ const glassGradient = LinearGradient(
 );
 
 String two(int v) => v.toString().padLeft(2, '0');
+
+late String imagesDir;
+
+Future<void> initImagesDir() async {
+  final base = await getApplicationDocumentsDirectory();
+  final d = Directory('${base.path}/note_images');
+  if (!await d.exists()) await d.create(recursive: true);
+  imagesDir = d.path;
+}
+
+File imageFile(String name) => File('$imagesDir/$name');
+
+void deleteImage(String name) {
+  try {
+    final f = imageFile(name);
+    if (f.existsSync()) f.deleteSync();
+  } catch (_) {}
+}
+
+Widget brokenThumb(double size) => Container(
+      width: size,
+      height: size,
+      color: Colors.black26,
+      child: const Icon(Icons.broken_image_outlined),
+    );
 
 class SlideTransitionsBuilder extends PageTransitionsBuilder {
   const SlideTransitionsBuilder();
@@ -190,18 +218,31 @@ class GlassBox extends StatelessWidget {
 
 class Note {
   String id, title, text, date;
-  Note(this.id, this.title, this.text, this.date);
+  List<String> images;
+  Note(this.id, this.title, this.text, this.date, [List<String>? images])
+      : images = images ?? <String>[];
 
-  Map<String, dynamic> toJson() =>
-      {'id': id, 'title': title, 'text': text, 'date': date};
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'text': text,
+        'date': date,
+        'images': images,
+      };
 
-  factory Note.fromJson(Map<String, dynamic> j) =>
-      Note(j['id'], j['title'], j['text'], j['date']);
+  factory Note.fromJson(Map<String, dynamic> j) => Note(
+        j['id'],
+        j['title'],
+        j['text'],
+        j['date'],
+        (j['images'] as List?)?.map((e) => e.toString()).toList(),
+      );
 }
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  await initImagesDir();
   final settings = AppSettings();
   await settings.load();
   runApp(NotebookApp(settings: settings));
@@ -294,12 +335,13 @@ class _NotesPageState extends State<NotesPage> {
   }
 
   Future<void> _edit([Note? note]) async {
-    final res = await Navigator.of(context).push<Map<String, String>>(
+    final res = await Navigator.of(context).push<Map<String, dynamic>>(
       MaterialPageRoute(builder: (_) => NoteEditorPage(note: note)),
     );
     if (res == null) return;
-    final title = (res['title'] ?? '').trim();
-    final text = (res['text'] ?? '').trim();
+    final title = ((res['title'] as String?) ?? '').trim();
+    final text = ((res['text'] as String?) ?? '').trim();
+    final images = List<String>.from((res['images'] as List?) ?? const []);
     if (title.isEmpty) return;
     setState(() {
       if (note == null) {
@@ -310,16 +352,21 @@ class _NotesPageState extends State<NotesPage> {
                 now.microsecondsSinceEpoch.toString(),
                 title,
                 text,
-                '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}'));
+                '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}',
+                images));
       } else {
         note.title = title;
         note.text = text;
+        note.images = images;
       }
     });
     await _save();
   }
 
   Future<void> _delete(Note n) async {
+    for (final f in n.images) {
+      deleteImage(f);
+    }
     setState(() => _notes.remove(n));
     await _save();
   }
@@ -401,6 +448,36 @@ class _NotesPageState extends State<NotesPage> {
                                               fontWeight: FontWeight.w500,
                                               color: cs.onSurface)),
                                     ),
+                                  if (n.images.isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 6),
+                                      child: Row(children: [
+                                        for (final f in n.images.take(3))
+                                          Padding(
+                                            padding:
+                                                const EdgeInsets.only(right: 6),
+                                            child: ClipRRect(
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              child: Image.file(
+                                                imageFile(f),
+                                                width: 56,
+                                                height: 56,
+                                                fit: BoxFit.cover,
+                                                cacheWidth: 168,
+                                                errorBuilder: (_, __, ___) =>
+                                                    brokenThumb(56),
+                                              ),
+                                            ),
+                                          ),
+                                        if (n.images.length > 3)
+                                          Text('+${n.images.length - 3}',
+                                              style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: cs.onSurface)),
+                                      ]),
+                                    ),
                                 ],
                               ),
                             ),
@@ -429,12 +506,16 @@ class NoteEditorPage extends StatefulWidget {
 class _NoteEditorPageState extends State<NoteEditorPage> {
   late final TextEditingController _title;
   late final TextEditingController _text;
+  late final List<String> _images;
+  final List<String> _added = [];
+  final ImagePicker _picker = ImagePicker();
 
   @override
   void initState() {
     super.initState();
     _title = TextEditingController(text: widget.note?.title ?? '');
     _text = TextEditingController(text: widget.note?.text ?? '');
+    _images = List<String>.from(widget.note?.images ?? const <String>[]);
   }
 
   @override
@@ -446,7 +527,62 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
 
   bool get _dirty =>
       _title.text != (widget.note?.title ?? '') ||
-      _text.text != (widget.note?.text ?? '');
+      _text.text != (widget.note?.text ?? '') ||
+      _images.join('|') != (widget.note?.images ?? const <String>[]).join('|');
+
+  Future<void> _saveFiles(List<XFile> files) async {
+    for (final x in files) {
+      final name =
+          '${DateTime.now().microsecondsSinceEpoch}_${_images.length}.jpg';
+      await File(x.path).copy('$imagesDir/$name');
+      _images.add(name);
+      _added.add(name);
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _addFromGallery() async {
+    try {
+      final files = await _picker.pickMultiImage(
+          imageQuality: 85, maxWidth: 2048, maxHeight: 2048);
+      if (files.isNotEmpty) await _saveFiles(files);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Не удалось добавить картинку')));
+      }
+    }
+  }
+
+  Future<void> _addFromCamera() async {
+    try {
+      final f = await _picker.pickImage(
+          source: ImageSource.camera,
+          imageQuality: 85,
+          maxWidth: 2048,
+          maxHeight: 2048);
+      if (f != null) await _saveFiles([f]);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Камера недоступна')));
+      }
+    }
+  }
+
+  void _removeImage(int i) {
+    final name = _images.removeAt(i);
+    if (_added.contains(name)) {
+      _added.remove(name);
+      deleteImage(name);
+    }
+    setState(() {});
+  }
+
+  void _view(int i) {
+    Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ImageViewerPage(images: List.of(_images), initial: i)));
+  }
 
   void _saveAndClose() {
     if (_title.text.trim().isEmpty) {
@@ -454,7 +590,14 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
           .showSnackBar(const SnackBar(content: Text('Введите заголовок')));
       return;
     }
-    Navigator.pop(context, {'title': _title.text, 'text': _text.text});
+    for (final name in widget.note?.images ?? const <String>[]) {
+      if (!_images.contains(name)) deleteImage(name);
+    }
+    Navigator.pop(context, {
+      'title': _title.text,
+      'text': _text.text,
+      'images': List<String>.from(_images),
+    });
   }
 
   Future<void> _onBack() async {
@@ -478,7 +621,12 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
         ],
       ),
     );
-    if (discard == true && mounted) Navigator.pop(context);
+    if (discard == true && mounted) {
+      for (final name in _added) {
+        deleteImage(name);
+      }
+      Navigator.pop(context);
+    }
   }
 
   @override
@@ -508,6 +656,14 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
             ),
             actions: [
               IconButton(
+                  icon: const Icon(Icons.photo_library_outlined),
+                  tooltip: 'Картинки из галереи',
+                  onPressed: _addFromGallery),
+              IconButton(
+                  icon: const Icon(Icons.photo_camera_outlined),
+                  tooltip: 'Сделать фото',
+                  onPressed: _addFromCamera),
+              IconButton(
                   icon: const Icon(Icons.check),
                   tooltip: 'Сохранить',
                   onPressed: _saveAndClose),
@@ -523,6 +679,47 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                     const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 decoration: compactDec(context, 'Заголовок'),
               ),
+              if (_images.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 84,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _images.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (ctx, i) => Stack(children: [
+                      GestureDetector(
+                        onTap: () => _view(i),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.file(
+                            imageFile(_images[i]),
+                            width: 84,
+                            height: 84,
+                            fit: BoxFit.cover,
+                            cacheWidth: 252,
+                            errorBuilder: (_, __, ___) => brokenThumb(84),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        top: 3,
+                        right: 3,
+                        child: GestureDetector(
+                          onTap: () => _removeImage(i),
+                          child: Container(
+                            padding: const EdgeInsets.all(3),
+                            decoration: const BoxDecoration(
+                                color: Colors.black54, shape: BoxShape.circle),
+                            child: const Icon(Icons.close,
+                                size: 14, color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    ]),
+                  ),
+                ),
+              ],
               const SizedBox(height: 10),
               Expanded(
                 child: TextField(
@@ -549,6 +746,64 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
   }
 }
 
+class ImageViewerPage extends StatefulWidget {
+  final List<String> images;
+  final int initial;
+  const ImageViewerPage(
+      {super.key, required this.images, required this.initial});
+  @override
+  State<ImageViewerPage> createState() => _ImageViewerPageState();
+}
+
+class _ImageViewerPageState extends State<ImageViewerPage> {
+  late final PageController _controller;
+  late int _index;
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.initial;
+    _controller = PageController(initialPage: widget.initial);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        systemOverlayStyle: SystemUiOverlayStyle.light,
+        title: Text('${_index + 1} / ${widget.images.length}',
+            style: const TextStyle(fontSize: 16)),
+      ),
+      body: PageView.builder(
+        controller: _controller,
+        itemCount: widget.images.length,
+        onPageChanged: (i) => setState(() => _index = i),
+        itemBuilder: (_, i) => InteractiveViewer(
+          minScale: 1,
+          maxScale: 5,
+          child: Center(
+            child: Image.file(
+              imageFile(widget.images[i]),
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined,
+                  color: Colors.white54, size: 48),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class SettingsPage extends StatelessWidget {
   final AppSettings settings;
   const SettingsPage({super.key, required this.settings});
@@ -559,7 +814,7 @@ class SettingsPage extends StatelessWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('Удалить все заметки?',
             style: TextStyle(fontSize: 18)),
-        content: const Text('Это действие нельзя отменить.'),
+        content: const Text('Вместе с картинками. Это действие нельзя отменить.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -573,6 +828,11 @@ class SettingsPage extends StatelessWidget {
     if (ok != true) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('notes');
+    final d = Directory(imagesDir);
+    if (await d.exists()) {
+      await d.delete(recursive: true);
+      await d.create(recursive: true);
+    }
     if (context.mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('Заметки удалены')));
