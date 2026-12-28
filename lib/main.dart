@@ -1,9 +1,10 @@
 import 'dart:convert';
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const appVersion = '1.2.1';
+const appVersion = '1.2.2';
 const buildNumber = String.fromEnvironment('BUILD', defaultValue: 'dev');
 
 enum AppThemeKind { light, dark, ocean, forest, glass }
@@ -151,6 +152,7 @@ class Note {
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   final settings = AppSettings();
   await settings.load();
   runApp(NotebookApp(settings: settings));
@@ -172,24 +174,38 @@ class NotebookApp extends StatelessWidget {
           theme: buildTheme(settings.theme),
           builder: (context, child) {
             final media = MediaQuery.of(context);
-            return MediaQuery(
-              data: media.copyWith(
-                  textScaler: TextScaler.linear(settings.textScale)),
-              child: Container(
-                decoration: glass
-                    ? const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [
-                            Color(0xFF2B1055),
-                            Color(0xFF7597DE),
-                            Color(0xFF1B6CA8),
-                          ],
-                        ),
-                      )
-                    : null,
-                child: child,
+            final theme = Theme.of(context);
+            final dark = theme.brightness == Brightness.dark;
+            final iconBrightness = dark ? Brightness.light : Brightness.dark;
+            return AnnotatedRegion<SystemUiOverlayStyle>(
+              value: SystemUiOverlayStyle(
+                statusBarColor: Colors.transparent,
+                statusBarIconBrightness: iconBrightness,
+                systemNavigationBarColor:
+                    glass ? Colors.transparent : theme.colorScheme.surface,
+                systemNavigationBarIconBrightness: iconBrightness,
+                systemNavigationBarContrastEnforced: false,
+              ),
+              child: MediaQuery(
+                data: media.copyWith(
+                    textScaler: TextScaler.linear(settings.textScale)),
+                child: Container(
+                  color: glass ? null : theme.colorScheme.surface,
+                  decoration: glass
+                      ? const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              Color(0xFF2B1055),
+                              Color(0xFF7597DE),
+                              Color(0xFF1B6CA8),
+                            ],
+                          ),
+                        )
+                      : null,
+                  child: child,
+                ),
               ),
             );
           },
@@ -272,6 +288,7 @@ class _NotesPageState extends State<NotesPage> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     final glass = widget.settings.theme == AppThemeKind.glass;
     final q = _query.toLowerCase();
     final shown = _notes
@@ -318,13 +335,36 @@ class _NotesPageState extends State<NotesPage> {
                       child: GlassBox(
                         glass: glass,
                         child: ListTile(
-                          dense: true,
                           title: Text(n.title,
-                              style: const TextStyle(
-                                  fontSize: 15, fontWeight: FontWeight.w600)),
-                          subtitle: Text('${n.date}\n${n.text}',
-                              maxLines: 3, overflow: TextOverflow.ellipsis),
-                          isThreeLine: true,
+                              style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: cs.onSurface)),
+                          subtitle: Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(n.date,
+                                    style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: cs.onSurface
+                                            .withValues(alpha: 0.7))),
+                                if (n.text.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: Text(n.text,
+                                        maxLines: 3,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 14,
+                                            height: 1.3,
+                                            fontWeight: FontWeight.w500,
+                                            color: cs.onSurface)),
+                                  ),
+                              ],
+                            ),
+                          ),
                           onTap: () => _edit(n),
                         ),
                       ),
@@ -422,7 +462,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                 Text(widget.note!.date,
                     style: TextStyle(
                         fontSize: 11,
-                        color: cs.onSurface.withValues(alpha: 0.6))),
+                        color: cs.onSurface.withValues(alpha: 0.7))),
             ],
           ),
           actions: [
@@ -438,7 +478,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
             TextField(
               controller: _title,
               textCapitalization: TextCapitalization.sentences,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
               decoration: compactDec(context, 'Заголовок'),
             ),
             const SizedBox(height: 10),
@@ -451,7 +491,8 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                 textAlignVertical: TextAlignVertical.top,
                 keyboardType: TextInputType.multiline,
                 textCapitalization: TextCapitalization.sentences,
-                style: const TextStyle(fontSize: 15),
+                style: const TextStyle(
+                    fontSize: 15, height: 1.35, fontWeight: FontWeight.w500),
                 decoration: compactDec(context, 'Текст').copyWith(
                   alignLabelWithHint: true,
                   contentPadding: const EdgeInsets.all(12),
