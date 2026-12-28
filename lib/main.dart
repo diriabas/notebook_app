@@ -3,7 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const appVersion = '1.2.0';
+const appVersion = '1.2.1';
 const buildNumber = String.fromEnvironment('BUILD', defaultValue: 'dev');
 
 enum AppThemeKind { light, dark, ocean, forest, glass }
@@ -272,7 +272,6 @@ class _NotesPageState extends State<NotesPage> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
     final glass = widget.settings.theme == AppThemeKind.glass;
     final q = _query.toLowerCase();
     final shown = _notes
@@ -282,15 +281,7 @@ class _NotesPageState extends State<NotesPage> {
         .toList();
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('📒 Записная книжка', style: TextStyle(fontSize: 18)),
-            Text('v$appVersion · сборка $buildNumber',
-                style: TextStyle(
-                    fontSize: 11, color: cs.onSurface.withValues(alpha: 0.6))),
-          ],
-        ),
+        title: const Text('Записная книжка', style: TextStyle(fontSize: 18)),
         actions: [
           IconButton(
               icon: const Icon(Icons.settings_outlined),
